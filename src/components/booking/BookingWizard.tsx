@@ -5,6 +5,7 @@ import {
   BedDouble,
   Calendar,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Download,
   Printer,
@@ -12,9 +13,11 @@ import {
   User,
   Video,
 } from 'lucide-react';
-import type { Appointment, Doctor, Hospital, PriorityCategory } from '../../types';
+import type { Hospital, OpsAppointment, OpsDoctor, PriorityCategory } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { useOperations } from '../../context/OperationsContext';
 import { getDoctorsForHospital, getNext7Days, getSlotsForDoctorAndDate } from '../../data/doctors';
+import { SAMPLE_PERSONAS } from '../../data/sampleOperations';
 import { canReserveSeatsAtomically, createReservationWindow } from '../../lib/layout/reservation';
 import { Button, Modal, TagBadge } from '../ui/Primitives';
 import { HospitalTourPanel } from '../tour/HospitalTourModal';
@@ -27,7 +30,7 @@ interface BookingWizardModalProps {
   onClose: () => void;
 }
 
-function downloadIcs(appt: Appointment) {
+function downloadIcs(appt: OpsAppointment) {
   const start = appt.date.replace(/-/g, '') + 'T100000';
   const end = appt.date.replace(/-/g, '') + 'T104500';
   const summary =
@@ -37,15 +40,15 @@ function downloadIcs(appt: Appointment) {
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//SwasthPune//Appointment//EN',
+    'PRODID:-//CareConnectPune//Appointment//EN',
     'BEGIN:VEVENT',
-    `UID:${appt.id}@swasthpune.local`,
+    `UID:${appt.id}@careconnectpune.local`,
     `DTSTAMP:${start}Z`,
     `DTSTART:${start}`,
     `DTEND:${end}`,
     `SUMMARY:${summary}`,
     `LOCATION:${appt.hospitalName}, ${appt.hospitalAddress}`,
-    `DESCRIPTION:Token #${appt.tokenNumber} | ${appt.bookingKind === 'bed' ? 'Bed' : 'Seat'}: ${appt.seatLabel || 'General'} | Reason: ${appt.reason}`,
+    `DESCRIPTION:Booking #${appt.id} | Token #${appt.tokenNumber} | ${appt.bookingKind === 'bed' ? 'Bed' : 'Seat'}: ${appt.seatLabel || 'General'} | Reason: ${appt.reason}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ].join('\r\n');
@@ -54,7 +57,7 @@ function downloadIcs(appt: Appointment) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `swasthpune-${appt.id}.ics`;
+  a.download = `careconnect-${appt.id}.ics`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -66,26 +69,46 @@ export function BookingWizardModal({
   onClose,
 }: BookingWizardModalProps) {
   const {
-    appointments,
-    addAppointment,
     seatReservations,
     addSeatReservation,
     healthRecords,
     pushToast,
     navigate,
   } = useApp();
+  const { state: opsState, bookAppointment } = useOperations();
 
-  const doctors = useMemo(() => (hospital ? getDoctorsForHospital(hospital) : []), [hospital]);
+  // Merge OperationsStore doctors for this hospital with fallback deterministic generator
+  const doctors = useMemo(() => {
+    if (!hospital) return [];
+    const fromStore = opsState.doctors.filter((d) => d.hospitalId === hospital.id);
+    if (fromStore.length > 0) return fromStore;
+    return getDoctorsForHospital(hospital).map(
+      (d): OpsDoctor => ({
+        ...d,
+        hospitalName: hospital.name,
+        hospitalArea: hospital.area,
+        hospitalType: hospital.type,
+        acceptedSchemes: hospital.acceptedSchemes,
+        isOpenNow: hospital.isOpenNow !== false,
+        availableToday: true,
+        availableTomorrow: true,
+        availabilityStatus: 'Available',
+        unavailableRanges: [],
+      })
+    );
+  }, [hospital, opsState.doctors]);
+
   const days = useMemo(() => getNext7Days(), []);
 
   const [bookingKind, setBookingKind] = useState<'opd' | 'bed'>(initialBookingKind);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
-  const [selectedDoctor, setSelectedDoctor] = useState<Doctor | null>(
+  const [selectedDoctor, setSelectedDoctor] = useState<OpsDoctor | null>(
     () => doctors.find((d) => d.id === initialDoctorId) ?? doctors[0] ?? null
   );
   const [selectedDate, setSelectedDate] = useState<string>(days[0]?.date ?? '');
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
   const [selectedSlotTime, setSelectedSlotTime] = useState<string>('');
+  const [selectedSlotPeriod, setSelectedSlotPeriod] = useState<'Morning' | 'Afternoon' | 'Evening'>('Morning');
 
   const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
   const [selectedSeatLabels, setSelectedSeatLabels] = useState<string[]>([]);
@@ -94,20 +117,22 @@ export function BookingWizardModal({
   const [seatPriority, setSeatPriority] = useState<PriorityCategory>('general');
   const [seatPartySize, setSeatPartySize] = useState<number>(1);
 
-  const [patientName, setPatientName] = useState('Aarav Sharma');
-  const [patientAge, setPatientAge] = useState('32');
-  const [patientPhone, setPatientPhone] = useState('9822012345');
+  const [patientName, setPatientName] = useState(SAMPLE_PERSONAS.patient.name);
+  const [patientAge, setPatientAge] = useState(String(SAMPLE_PERSONAS.patient.age));
+  const [patientPhone, setPatientPhone] = useState(SAMPLE_PERSONAS.patient.phone);
   const [reason, setReason] = useState('Consultation & fever checkup');
   const [bookingForOther, setBookingForOther] = useState(false);
   const [teleconsult, setTeleconsult] = useState(false);
   const [sharedRecordIds, setSharedRecordIds] = useState<string[]>([]);
 
-  const [confirmedAppt, setConfirmedAppt] = useState<Appointment | null>(null);
+  const [confirmedAppt, setConfirmedAppt] = useState<OpsAppointment | null>(null);
 
   if (!hospital) return null;
 
   const activeDoctor = selectedDoctor ?? doctors[0];
-  const slots = activeDoctor ? getSlotsForDoctorAndDate(activeDoctor.id, selectedDate, appointments) : [];
+  const slots = activeDoctor
+    ? getSlotsForDoctorAndDate(activeDoctor.id, selectedDate, opsState.appointments, activeDoctor.unavailableRanges)
+    : [];
 
   const handleKindSwitch = (kind: 'opd' | 'bed') => {
     setBookingKind(kind);
@@ -139,23 +164,28 @@ export function BookingWizardModal({
       return;
     }
 
-    const tokenNumber = 14 + (appointments.length % 25);
-    const apptId = `${bookingKind === 'bed' ? 'bed' : 'appt'}_${Date.now()}`;
-    const appt: Appointment = {
+    const tokenNumber = 14 + (opsState.appointments.length % 40);
+    const apptId = `${bookingKind === 'bed' ? 'bed' : 'appt'}_${Date.now().toString(36)}`;
+    const now = new Date().toISOString();
+    const appt: OpsAppointment = {
       id: apptId,
+      patientId: bookingForOther ? `pat_${Date.now().toString(36)}` : SAMPLE_PERSONAS.patient.id,
       hospitalId: hospital.id,
       hospitalName: hospital.name,
       hospitalAddress: hospital.address,
+      hospitalArea: hospital.area,
       doctorId: activeDoctor.id,
       doctorName: activeDoctor.name,
       doctorSpecialty: activeDoctor.specialty,
       date: selectedDate,
       slotId: selectedSlotId,
       slotTime: selectedSlotTime,
-      patientName: patientName.trim() || 'Patient',
+      period: selectedSlotPeriod,
+      patientName: patientName.trim() || SAMPLE_PERSONAS.patient.name,
       patientAge: Number(patientAge) || 30,
       patientPhone: patientPhone.trim() || '9822000000',
       reason: reason.trim() || (bookingKind === 'bed' ? 'Bed Admission' : 'General Consultation'),
+      urgencyTag: 'Routine',
       bookingForOther,
       teleconsult: bookingKind === 'bed' ? false : teleconsult,
       sharedRecordIds,
@@ -168,11 +198,17 @@ export function BookingWizardModal({
       nowServingToken: Math.max(1, tokenNumber - 3),
       estimatedWaitMinutes: bookingKind === 'bed' ? 5 : Math.max(5, hospital.averageOpdWaitMinutes - 4),
       fee: bookingKind === 'bed' ? activeDoctor.consultationFee * 2 : activeDoctor.consultationFee,
-      status: 'upcoming',
-      createdAt: new Date().toISOString(),
+      status: 'Confirmed',
+      originalVisitKey: `visit_${apptId}`,
+      createdAt: now,
+      updatedAt: now,
+      timeline: [
+        { status: 'Pending', at: now, note: 'Booking submitted' },
+        { status: 'Confirmed', at: now, note: 'Slot locked atomically & confirmed' },
+      ],
     };
 
-    const res = addAppointment(appt);
+    const res = bookAppointment(appt);
     if (!res.ok) {
       pushToast({ title: 'Slot Unavailable', description: res.error, tone: 'emergency' });
       setStep(2);
@@ -200,7 +236,7 @@ export function BookingWizardModal({
       description:
         bookingKind === 'bed'
           ? `Bed ${appt.seatLabel || 'Assigned'} at ${hospital.name}`
-          : `Token #${tokenNumber} at ${hospital.name}`,
+          : `Booking #${appt.id} · Token #${tokenNumber}`,
       tone: 'care',
     });
   };
@@ -215,7 +251,7 @@ export function BookingWizardModal({
       open
       onClose={onClose}
       title={`${bookingKind === 'bed' ? 'Book a Hospital Bed' : 'Book Visit'} — ${hospital.name}`}
-      subtitle={`${hospital.area} · Simple sample booking & seat/bed pass`}
+      subtitle={`${hospital.area} · Sample booking & instant seat/bed pass`}
       maxWidth="max-w-4xl"
     >
       <div className="space-y-5">
@@ -242,7 +278,7 @@ export function BookingWizardModal({
           })}
         </div>
 
-        {/* Step 1: Booking Kind (OPD Visit vs Hospital Bed) & Doctor */}
+        {/* Step 1: Booking Kind & Doctor */}
         {step === 1 && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -288,13 +324,14 @@ export function BookingWizardModal({
             </div>
 
             <div className="flex items-center justify-between text-xs text-muted">
-              <span>{bookingKind === 'bed' ? 'Choose admitting doctor:' : 'Choose a doctor (sample profiles):'}</span>
+              <span>{bookingKind === 'bed' ? 'Choose admitting doctor:' : 'Choose a doctor (Sample data):'}</span>
               <TagBadge tone="warning">Sample Schedule</TagBadge>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {doctors.map((doc) => {
                 const chosen = activeDoctor?.id === doc.id;
+                const isUnavail = doc.availabilityStatus === 'Unavailable';
                 return (
                   <button
                     key={doc.id}
@@ -309,7 +346,10 @@ export function BookingWizardModal({
                         {doc.initials}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="font-bold text-sm text-strong truncate">{doc.name}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-sm text-strong truncate">{doc.name}</div>
+                          {isUnavail && <TagBadge tone="warning">Partial Unavail.</TagBadge>}
+                        </div>
                         <div className="text-xs text-info font-medium">{doc.specialty}</div>
                         <div className="text-[11px] text-muted mt-0.5">{doc.qualifications} · {doc.yearsOfExperience} yrs exp</div>
                         <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
@@ -333,9 +373,16 @@ export function BookingWizardModal({
         {/* Step 2: Date & Slot */}
         {step === 2 && activeDoctor && (
           <div className="space-y-4">
-            <div className="text-xs text-muted">
-              {bookingKind === 'bed' ? 'Bed admission check-in under' : 'Booking with'}{' '}
-              <strong className="text-strong">{activeDoctor.name}</strong> ({activeDoctor.specialty})
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+              <span>
+                {bookingKind === 'bed' ? 'Bed admission check-in under' : 'Booking with'}{' '}
+                <strong className="text-strong">{activeDoctor.name}</strong> ({activeDoctor.specialty})
+              </span>
+              <div className="flex items-center gap-3 text-[11px]">
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-surface border border-borderSoft inline-block" /> Available</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-pageAlt inline-block" /> Booked</span>
+                <span className="inline-flex items-center gap-1 text-warning"><span className="w-2.5 h-2.5 rounded bg-warning-light border border-warning/40 inline-block" /> Blocked (Doctor Unavail.)</span>
+              </div>
             </div>
 
             {/* 7-day strip */}
@@ -368,6 +415,7 @@ export function BookingWizardModal({
                   <div className="text-xs font-bold text-strong">{period}</div>
                   <div className="flex flex-wrap gap-2">
                     {group.map((slot) => {
+                      const isBlocked = slot.status === 'blocked';
                       const disabled = slot.status !== 'available';
                       const chosen = selectedSlotId === slot.id;
                       return (
@@ -375,19 +423,23 @@ export function BookingWizardModal({
                           key={slot.id}
                           type="button"
                           disabled={disabled}
+                          title={isBlocked ? 'Doctor unavailable in this window' : slot.status === 'booked' ? 'Already booked' : 'Select slot'}
                           onClick={() => {
                             setSelectedSlotId(slot.id);
                             setSelectedSlotTime(slot.time);
+                            setSelectedSlotPeriod(slot.period);
                           }}
                           className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                            disabled
+                            isBlocked
+                              ? 'bg-warning-light text-warning border-warning/40 line-through cursor-not-allowed'
+                              : disabled
                               ? 'bg-pageAlt text-muted border-borderSoft line-through opacity-60 cursor-not-allowed'
                               : chosen
                               ? 'bg-care text-on-dark border-care cursor-pointer'
                               : 'bg-surface text-strong border-borderSoft hover:border-care cursor-pointer'
                           }`}
                         >
-                          {slot.time}
+                          {slot.time} {isBlocked ? '(Blocked)' : ''}
                         </button>
                       );
                     })}
@@ -590,13 +642,15 @@ export function BookingWizardModal({
                 />
               </div>
               <div className="space-y-1.5 text-xs flex-1">
-                <div className="flex items-center gap-2 text-care font-bold text-base">
+                <div className="flex flex-wrap items-center gap-2 text-care font-bold text-base">
                   <CheckCircle2 className="w-5 h-5" />{' '}
-                  {confirmedAppt.bookingKind === 'bed' ? 'Hospital Bed Confirmed!' : 'Visit Confirmed!'}
+                  {confirmedAppt.bookingKind === 'bed' ? 'Hospital Bed Confirmed!' : 'Appointment Confirmed!'}
+                  <TagBadge tone="care">Booking #{confirmedAppt.id}</TagBadge>
+                  <TagBadge tone="care">{confirmedAppt.status}</TagBadge>
                 </div>
                 <div className="text-strong font-bold text-sm">{confirmedAppt.hospitalName}</div>
                 <div className="text-body">
-                  {confirmedAppt.doctorName} ({confirmedAppt.doctorSpecialty})
+                  {confirmedAppt.doctorName} ({confirmedAppt.doctorSpecialty}) · Patient: {confirmedAppt.patientName}
                 </div>
                 <div className="flex flex-wrap gap-3 text-strong font-semibold pt-1">
                   <span className="inline-flex items-center gap-1"><Calendar className="w-3.5 h-3.5 text-care" /> {confirmedAppt.date}</span>
@@ -618,6 +672,18 @@ export function BookingWizardModal({
               </div>
             </div>
 
+            {/* What to bring */}
+            <div className="p-3.5 rounded-xl bg-surfaceSoft border border-borderSoft text-xs space-y-1.5">
+              <div className="font-bold text-strong flex items-center gap-1.5">
+                <ClipboardCheck className="w-4 h-4 text-info" /> What to bring to reception
+              </div>
+              <ul className="list-disc pl-5 text-body space-y-0.5">
+                <li>Government photo ID (Aadhaar / PAN / Voter ID) and PM-JAY or MJPJAY card if applicable</li>
+                <li>Previous prescriptions, lab reports, and current medication list</li>
+                <li>Arrive 15 minutes early and show this Check-In QR pass</li>
+              </ul>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="secondary" onClick={() => downloadIcs(confirmedAppt)}>
@@ -625,7 +691,7 @@ export function BookingWizardModal({
                 </Button>
                 <a
                   href={`https://wa.me/?text=${encodeURIComponent(
-                    `SwasthPune ${confirmedAppt.bookingKind === 'bed' ? 'Bed' : 'Visit'} Confirmed: ${confirmedAppt.hospitalName} on ${confirmedAppt.date} at ${confirmedAppt.slotTime}. ${confirmedAppt.seatLabel ? `Bed/Seat: ${confirmedAppt.seatLabel}. ` : ''}Token #${confirmedAppt.tokenNumber}.`
+                    `CareConnect Pune Confirmed (#${confirmedAppt.id}): ${confirmedAppt.hospitalName} on ${confirmedAppt.date} at ${confirmedAppt.slotTime}. Token #${confirmedAppt.tokenNumber}.`
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -644,7 +710,7 @@ export function BookingWizardModal({
                   navigate('appointments');
                 }}
               >
-                View My Visits &amp; Beds
+                View My Appointments
               </Button>
             </div>
 
@@ -655,4 +721,3 @@ export function BookingWizardModal({
     </Modal>
   );
 }
-

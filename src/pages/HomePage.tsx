@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { ArrowRight, LocateFixed, MapPin, PhoneCall, Search } from 'lucide-react';
+import { AlertTriangle, ArrowRight, LocateFixed, MapPin, PhoneCall, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useOperations } from '../context/OperationsContext';
+import { SAMPLE_PERSONAS } from '../data/sampleOperations';
 import { t } from '../lib/i18n';
 import { getSnapshotMetadata } from '../lib/hospitalSource';
 import { PUNE_AREA_PRESETS } from '../lib/geo';
@@ -30,10 +32,18 @@ export function HomePage({ onOpenBooking }: { onOpenBooking: (hospitalId: string
     openTourModal,
   } = useApp();
 
+  const { state, setActiveRole } = useOperations();
+
   const [heroSearch, setHeroSearch] = useState(filters.query);
   const [tipIndex, setTipIndex] = useState(0);
   const [weightKg, setWeightKg] = useState('68');
   const [heightCm, setHeightCm] = useState('170');
+
+  const patientActionVisits = state.appointments.filter(
+    (a) =>
+      a.status === 'Action Required' &&
+      (a.patientId === SAMPLE_PERSONAS.patient.id || a.patientName === SAMPLE_PERSONAS.patient.name)
+  );
 
   const meta = getSnapshotMetadata();
   const top3 = rankedHospitals.filter((r) => !r.excluded).slice(0, 3);
@@ -52,26 +62,18 @@ export function HomePage({ onOpenBooking }: { onOpenBooking: (hospitalId: string
 
   const quickIntents = [
     {
+      label: 'Find Doctors (44)',
+      action: () => navigate('providers'),
+    },
+    {
+      label: 'Blood & Medical Help',
+      action: () => navigate('requests'),
+    },
+    {
       label: 'Emergency Care',
       action: () => {
         setNeedType('Emergency');
         setFilters((p) => ({ ...p, query: '', specialties: ['Emergency and Trauma'] }));
-        navigate('finder');
-      },
-    },
-    {
-      label: 'Child Fever',
-      action: () => {
-        setNeedType('Emergency');
-        setFilters((p) => ({ ...p, query: '', specialties: ['Pediatrics'] }));
-        navigate('finder');
-      },
-    },
-    {
-      label: 'Maternity',
-      action: () => {
-        setNeedType('Maternity');
-        setFilters((p) => ({ ...p, query: '', specialties: ['Gynecology and Maternity'] }));
         navigate('finder');
       },
     },
@@ -87,13 +89,30 @@ export function HomePage({ onOpenBooking }: { onOpenBooking: (hospitalId: string
 
   return (
     <div className="space-y-12 pb-10">
+      {patientActionVisits.length > 0 && (
+        <div className="bg-warning-light border-b border-warning/40">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-strong">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+              <span>
+                Action Required for <strong>{SAMPLE_PERSONAS.patient.name}</strong>: {patientActionVisits[0].doctorName} is unavailable on{' '}
+                {patientActionVisits[0].date} ({patientActionVisits[0].slotTime}).
+              </span>
+            </div>
+            <Button size="sm" variant="warning" onClick={() => navigate('appointments')}>
+              Choose Another Slot / Doctor →
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Calm Sky-Blue Hero Section */}
       <section className="bg-gradient-to-b from-pageAlt to-page border-b border-borderSoft">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           {/* Left: Headline, Search, Simple Quick Links */}
           <div className="lg:col-span-7 space-y-6">
             <div className="text-xs font-medium text-muted">
-              {meta.count} Pune & Pimpri-Chinchwad hospitals · English, Hindi & Marathi
+              {meta.count} Pune &amp; Pimpri-Chinchwad hospitals · English, Hindi &amp; Marathi
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-strong leading-[1.12] max-w-xl text-balance">
@@ -124,7 +143,7 @@ export function HomePage({ onOpenBooking }: { onOpenBooking: (hospitalId: string
 
             {/* Quick Care Filters */}
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted mr-1">Common needs:</span>
+              <span className="text-xs text-muted mr-1">Quick jump:</span>
               {quickIntents.map((q) => (
                 <button
                   key={q.label}
@@ -146,6 +165,13 @@ export function HomePage({ onOpenBooking }: { onOpenBooking: (hospitalId: string
                 <PhoneCall className="w-4 h-4" />
                 <span>{t(language, 'ctaEmergency')}</span>
               </Button>
+              <button
+                type="button"
+                onClick={() => setActiveRole('admin')}
+                className="text-sm font-semibold text-emergency hover:underline cursor-pointer"
+              >
+                Command Center →
+              </button>
               <button
                 type="button"
                 onClick={startGuidedDemo}

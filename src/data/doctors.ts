@@ -1,4 +1,4 @@
-import type { Appointment, Doctor, Hospital, TimeSlot } from '../types';
+import type { Doctor, Hospital, TimeSlot } from '../types';
 import { inferHospitalSizeTier } from '../lib/layout/generator';
 
 const FIRST_NAMES_MALE = [
@@ -135,12 +135,20 @@ const SLOT_TEMPLATES: Array<{ time: string; period: TimeSlot['period'] }> = [
 export function getSlotsForDoctorAndDate(
   doctorId: string,
   dateStr: string,
-  bookedAppointments: Appointment[]
+  bookedAppointments: Array<{ doctorId: string; date: string; slotId: string; status: string }>,
+  unavailableRanges: Array<{ startDate: string; endDate: string; periodFilter?: 'All' | 'Morning' | 'Afternoon' | 'Evening' }> = []
 ): TimeSlot[] {
   const seed = hashInt(`${doctorId}_${dateStr}`);
   const bookedByUser = new Set(
     bookedAppointments
-      .filter((a) => a.doctorId === doctorId && a.date === dateStr && a.status !== 'cancelled')
+      .filter(
+        (a) =>
+          a.doctorId === doctorId &&
+          a.date === dateStr &&
+          a.status !== 'cancelled' &&
+          a.status !== 'Cancelled' &&
+          a.status !== 'Rescheduled'
+      )
       .map((a) => a.slotId)
   );
 
@@ -159,8 +167,17 @@ export function getSlotsForDoctorAndDate(
       slotMinutes = h * 60 + m;
     }
 
+    const blockedByDoctor = unavailableRanges.some(
+      (r) =>
+        dateStr >= r.startDate &&
+        dateStr <= r.endDate &&
+        (!r.periodFilter || r.periodFilter === 'All' || r.periodFilter === tpl.period)
+    );
+
     let status: TimeSlot['status'] = 'available';
-    if (dateStr === today && slotMinutes <= nowMinutes + 10) {
+    if (blockedByDoctor) {
+      status = 'blocked';
+    } else if (dateStr === today && slotMinutes <= nowMinutes + 10) {
       status = 'past';
     } else if (bookedByUser.has(slotId) || (seed + idx * 7) % 5 === 0) {
       status = 'booked';

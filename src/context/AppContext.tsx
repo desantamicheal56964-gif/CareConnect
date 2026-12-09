@@ -33,16 +33,21 @@ import { validateCustomLayoutJson } from '../lib/layout/generator';
 export type AppPage =
   | 'home'
   | 'finder'
+  | 'providers'
   | 'directory'
   | 'detail'
   | 'guide'
   | 'appointments'
+  | 'requests'
   | 'dashboard'
   | 'emergency'
   | 'welfare'
   | 'records'
   | 'donors'
-  | 'wellness';
+  | 'wellness'
+  | 'provider'
+  | 'volunteer'
+  | 'command-center';
 
 export interface ToastMessage {
   id: string;

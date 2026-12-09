@@ -110,7 +110,7 @@ export interface TimeSlot {
   id: string;
   time: string;
   period: 'Morning' | 'Afternoon' | 'Evening';
-  status: 'available' | 'booked' | 'past';
+  status: 'available' | 'booked' | 'blocked' | 'past';
 }
 
 export interface Doctor {
@@ -426,3 +426,5 @@ export interface UserLocation {
   accuracyMeters?: number;
   source: 'gps' | 'manual' | 'default';
 }
+
+export * from './operations';
